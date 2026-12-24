@@ -9,7 +9,7 @@ room model along the actual geometry. The add-on computes the resulting length
 including a slack factor, splits the demand into the standard lengths you
 actually own, and exports a packing list and printable cable plans.
 
-Developed by THEAtris e.V. (Frankfurt am Main, Germany) for our own touring
+Developed by THEAtris (Frankfurt am Main, Germany) for our own touring
 practice; free software under GPL-3.0-or-later.
 
 ## Features
@@ -61,8 +61,11 @@ same scene.
 4. Export at the bottom of the panel: CSV, packing list (HTML),
    cable plan (SVG).
 
-Concept, data model and roadmap (in German, our working document):
-[docs/konzept.md](docs/konzept.md).
+## Language
+
+The UI is German (the add-on is built for German stage practice; "Quelle",
+"Verlegeplan" etc. are the terms our crew uses on stage). Localization via
+Blender's translation system is on the roadmap; pull requests welcome.
 
 ## License
 

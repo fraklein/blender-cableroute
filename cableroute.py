@@ -1,7 +1,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 # CableRoute – waypoint-based cable planning for Blender
-# Copyright (C) 2026 THEAtris e.V.
+# Copyright (C) 2026 THEAtris
 
 bl_info = {
     "name": "CableRoute",
