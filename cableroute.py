@@ -1,4 +1,8 @@
 
+# SPDX-License-Identifier: GPL-3.0-or-later
+# CableRoute – waypoint-based cable planning for Blender
+# Copyright (C) 2026 THEAtris e.V.
+
 bl_info = {
     "name": "CableRoute",
     "author": "Vibe & Frank Klein (THEAtris)",
@@ -1699,6 +1703,3 @@ class CABLEROUTE_OT_set_split(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if not obj or not obj.get("cableroute"):
-            self.report({'WARNING'}, "Kein Kabel aktiv")
-            return {'CANCELLED'}
-        value = self.split.strip()
