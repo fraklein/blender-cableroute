@@ -1703,3 +1703,448 @@ class CABLEROUTE_OT_set_split(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if not obj or not obj.get("cableroute"):
+            self.report({'WARNING'}, "Kein Kabel aktiv")
+            return {'CANCELLED'}
+        value = self.split.strip()
+        if value and parse_split_override(value) is None:
+            self.report({'WARNING'}, f"Unverständliche Aufteilung: '{value}'")
+            return {'CANCELLED'}
+        obj["split_override"] = value
+        return {'FINISHED'}
+
+    def invoke(self, context, _event):
+        obj = context.active_object
+        self.split = obj.get("split_override", "") if obj else ""
+        return context.window_manager.invoke_props_dialog(self)
+
+
+class CABLEROUTE_OT_set_label(bpy.types.Operator):
+    """Bezeichnung für das aktive Kabel oder die aktive Quelle setzen"""
+    bl_idname = "cableroute.set_label"
+    bl_label = "Bezeichnen"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    label: bpy.props.StringProperty(
+        name="Bezeichnung",
+        description="Freier Name, z. B. 'LED-Traverse links' oder 'Steckdose Hintertür'",
+    )
+
+    def execute(self, context):
+        obj = context.active_object
+        if not obj or not (obj.get("cableroute") or obj.get("cableroute_source")):
+            self.report({'WARNING'}, "Kein Kabel und keine Quelle aktiv")
+            return {'CANCELLED'}
+        obj["label"] = self.label
+        return {'FINISHED'}
+
+    def invoke(self, context, _event):
+        obj = context.active_object
+        self.label = obj.get("label", "") if obj else ""
+        return context.window_manager.invoke_props_dialog(self)
+
+
+# ---------------------------------------------------------------------------
+# Panel
+# ---------------------------------------------------------------------------
+
+class CABLEROUTE_PT_panel(bpy.types.Panel):
+    bl_label = "CableRoute"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'CableRoute'
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+
+        v = bl_info["version"]
+        layout.label(text=f"CableRoute v{v[0]}.{v[1]}.{v[2]}", icon='PLUGIN')
+
+        # --- Einstellungen & Inventar (wegklappbar, wird selten geändert) ---
+        row = layout.row(align=True)
+        row.prop(
+            scene, "cableroute_show_settings",
+            text="Einstellungen & Inventar",
+            icon='TRIA_DOWN' if scene.cableroute_show_settings else 'TRIA_RIGHT',
+            emboss=False,
+        )
+        if scene.cableroute_show_settings:
+            box = layout.box()
+            col = box.column(align=True)
+            col.prop(scene, "cableroute_slack")
+            col.prop(scene, "cableroute_snap")
+            if scene.cableroute_snap:
+                col.prop(scene, "cableroute_snap_px")
+            col.prop(scene, "cableroute_selected_only")
+            col.prop(scene, "cableroute_ground_fallback")
+            inv = box.box()
+            inv.label(text="Inventar (Normallängen in m):")
+            inv.prop(scene, "cableroute_lengths_strom")
+            inv.prop(scene, "cableroute_lengths_dmx")
+            inv.prop(scene, "cableroute_lengths_xlr")
+            inv.prop(scene, "cableroute_lengths_aes50")
+            inv.prop(scene, "cableroute_dosen")
+
+        # Quellen (Steckdosen, Distro, Pult, Splitter, ...)
+        qbox = layout.box()
+        qbox.label(text="Quellen:", icon='OUTLINER_OB_EMPTY')
+        qbox.prop(scene, "cableroute_show_source_labels")
+        qbox.prop(scene, "cableroute_source_type")
+        qbox.operator("cableroute.add_source", icon='ADD')
+        sources = sorted(
+            [o for o in bpy.data.objects if o.get("cableroute_source")],
+            key=lambda o: o.get("source_id", ""),
+        )
+        for o in sources:
+            qrow = qbox.row(align=True)
+            qop = qrow.operator(
+                "cableroute.select_source",
+                text="{} {}".format(
+                    o.get("source_id", "?"),
+                    o.get("label", "")
+                    or SOURCE_TYPE_LABELS.get(
+                        o.get("source_type", ""), o.get("source_type", "?")
+                    ),
+                ),
+                icon='RADIOBUT_OFF',
+            )
+            qop.target = o.name
+            qdel = qrow.operator("cableroute.delete_source", text="", icon='TRASH')
+            qdel.target = o.name
+
+        # --- Zeichnen ---
+        col = layout.column(align=True)
+        col.prop(scene, "cableroute_type")
+        layout.operator("cableroute.draw", icon='GREASEPENCIL')
+
+        # Liste aller Kabel (klickbar: selektiert das Kabel)
+        cables = sorted(
+            [o for o in bpy.data.objects if o.get("cableroute")],
+            key=lambda o: o.get("cable_id", ""),
+        )
+        if cables:
+            box = layout.box()
+            box.label(text="Kabel in der Szene:", icon='OUTLINER_OB_CURVE')
+            for o in cables:
+                raw, _ = cable_length(o)
+                is_active = (o == context.active_object)
+                row = box.row(align=True)
+                op = row.operator(
+                    "cableroute.select_cable",
+                    text=(
+                        f"{'> ' if is_active else ''}"
+                        f"{o.get('cable_id', '?')} "
+                        f"{o.get('label', '') or o.get('cable_type', '?')} "
+                        f"{raw:.2f} m"
+                    ),
+                    icon='RADIOBUT_ON' if is_active else 'RADIOBUT_OFF',
+                )
+                op.target = o.name
+                del_op = row.operator(
+                    "cableroute.delete_cable", text="", icon='TRASH'
+                )
+                del_op.target = o.name
+
+        # Info zum aktiven Kabel
+        obj = context.active_object
+        if obj and obj.get("cableroute"):
+            box = layout.box()
+            box.label(text=f"Aktiv: {obj.get('cable_id', '?')} ({obj.get('cable_type', '?')})")
+            box.label(
+                text="Von: {} → Nach: {}".format(
+                    endpoint_display_name(context, obj, True),
+                    endpoint_display_name(context, obj, False),
+                )
+            )
+            box.label(text=f"Bezeichnung: {obj.get('label', '') or '(keine)'}")
+            box.operator("cableroute.set_label", icon='TEXT')
+            row = box.row(align=True)
+            opv = row.operator("cableroute.set_endpoint", text="Von überschreiben")
+            opv.at_start = True
+            opn = row.operator("cableroute.set_endpoint", text="Nach überschreiben")
+            opn.at_start = False
+            raw, with_slack = cable_length(obj, scene.cableroute_slack)
+            box.label(text=f"Rohe Länge: {raw:.2f} m")
+            box.label(text=f"Mit Faktor: {with_slack:.2f} m")
+            box.prop(obj, '["tail"]', text="Fixture-Leitung (m)")
+            parts = cable_split_parts(
+                obj, effective_length(obj, with_slack),
+                lengths_for_type(scene, obj.get("cable_type", "")),
+            )
+            ov = str(obj.get("split_override", "") or "")
+            box.label(
+                text="Aufteilung: {}{}".format(
+                    format_parts(parts) or "–",
+                    " (überschrieben)" if ov.strip() else "",
+                )
+            )
+            box.operator("cableroute.set_split", icon='PRESET')
+            pts = cable_points(obj)
+            if len(pts) >= 2:
+                srow = box.row(align=True)
+                srow.prop(
+                    scene, "cableroute_show_segments",
+                    text=f"Segmente ({len(pts) - 1})",
+                    icon='TRIA_DOWN' if scene.cableroute_show_segments else 'TRIA_RIGHT',
+                    emboss=False,
+                )
+                if scene.cableroute_show_segments:
+                    for i in range(min(len(pts) - 1, 15)):
+                        seg_len = (pts[i + 1] - pts[i]).length
+                        box.label(
+                            text=f"  {i + 1}: {seg_len:.2f} m "
+                            f"({classify_segment(pts[i], pts[i + 1])})"
+                        )
+            box.prop(obj, '["note"]', text="Notiz")
+        elif obj and obj.get("cableroute_source"):
+            sbox = layout.box()
+            sbox.label(text="Aktive Quelle: {} ({})".format(
+                obj.get("source_id", "?"),
+                SOURCE_TYPE_LABELS.get(obj.get("source_type", ""), "?"),
+            ))
+            sbox.label(text="Bezeichnung: {}".format(
+                obj.get("label", "") or "(keine)"))
+            sbox.operator("cableroute.set_label", icon='TEXT')
+        else:
+            layout.label(text="Kabel selektieren für Details", icon='INFO')
+            layout.label(text="Bearbeiten: Tab im Edit-Mode")
+
+        # --- Export (ganz unten: kommt im Workflow am Ende) ---
+        box = layout.box()
+        box.label(text="Export:")
+        row = box.row(align=True)
+        row.operator("cableroute.export", icon='TEXT')
+        row.operator("cableroute.packlist", icon='WORDWRAP_ON')
+        vbox = box.box()
+        vbox.label(text="Verlegeplan:")
+        vbox.prop(scene, "cableroute_plot_variant")
+        vbox.prop(scene, "cableroute_plot_format")
+        vbox.prop(scene, "cableroute_plot_title")
+        vbox.operator("cableroute.plot", icon='IMAGE')
+
+
+# ---------------------------------------------------------------------------
+# Registrierung
+# ---------------------------------------------------------------------------
+
+classes = (
+    CABLEROUTE_OT_draw,
+    CABLEROUTE_OT_export,
+    CABLEROUTE_OT_packlist,
+    CABLEROUTE_OT_plot,
+    CABLEROUTE_OT_add_source,
+    CABLEROUTE_OT_select_source,
+    CABLEROUTE_OT_delete_source,
+    CABLEROUTE_OT_select_cable,
+    CABLEROUTE_OT_delete_cable,
+    CABLEROUTE_OT_set_label,
+    CABLEROUTE_OT_set_endpoint,
+    CABLEROUTE_OT_set_split,
+    CABLEROUTE_PT_panel,
+)
+
+_ACTIVE_DRAW_HANDLE = None
+_SOURCES_DRAW_HANDLE = None
+
+
+def register():
+    # Defensiv: halb aufgeraeumte Zustaende (Reload Scripts, Geister-Installation
+    # aus dem Extension-System) vorher aufraeumen. Wirft register() sonst,
+    # bricht Blender die Registrierung ALLE Addons ab (dann verschwinden
+    # auch fremde N-Panels, z. B. BlenderDMX).
+    unregister()
+    bpy.types.Scene.cableroute_type = bpy.props.EnumProperty(
+        name="Kabeltyp",
+        items=[
+            ('STROM', "Strom", "Speisestrom / Verlängerung"),
+            ('DMX', "DMX", "Datenleitung / DMX"),
+            ('XLR', "XLR (Ton)", "Audio / Tonstrecke"),
+            ('AES50', "AES50/Ethernet", "AES50, Dante, Ethernet"),
+            ('SONST', "Sonstiges", "Netz, Video, etc."),
+        ],
+        default='STROM',
+    )
+    bpy.types.Scene.cableroute_lengths_strom = bpy.props.StringProperty(
+        name="Schuko/Strom (m)",
+        description="Verfügbare Normallängen, durch Komma getrennt",
+        default="15, 10, 5, 3",
+    )
+    bpy.types.Scene.cableroute_lengths_dmx = bpy.props.StringProperty(
+        name="DMX (m)",
+        description="Verfügbare Normallängen, durch Komma getrennt",
+        default="15, 10, 5",
+    )
+    bpy.types.Scene.cableroute_lengths_xlr = bpy.props.StringProperty(
+        name="XLR/NF (m)",
+        description="Verfügbare Normallängen, durch Komma getrennt",
+        default="20, 15, 10, 6",
+    )
+    bpy.types.Scene.cableroute_lengths_aes50 = bpy.props.StringProperty(
+        name="AES50/Ethernet (m)",
+        description="Verfügbare Normallängen, durch Komma getrennt (noch zu erfassen)",
+        default="",
+    )
+    bpy.types.Scene.cableroute_dosen = bpy.props.IntProperty(
+        name="3-er Dosen",
+        description="Anzahl Schuko-Verteiler (3-fach, ca. 1,2 m Kabel hinten dran) für die Packliste",
+        default=0,
+        min=0,
+    )
+    bpy.types.Scene.cableroute_plot_variant = bpy.props.EnumProperty(
+        name="Variante",
+        items=[
+            ('AB', "A + B", "Schaltplan und Grundriss-Plan"),
+            ('A', "A: Schaltplan", "Orthogonalisierte, stark abstrahierte Läufe"),
+            ('B', "B: Grundriss", "Raumtreue X/Y-Projektion der Läufe"),
+        ],
+        default='AB',
+    )
+    bpy.types.Scene.cableroute_plot_format = bpy.props.EnumProperty(
+        name="Blattformat",
+        items=[
+            ('A4', "A4 quer", "297 x 210 mm"),
+            ('A3', "A3 quer", "420 x 297 mm"),
+        ],
+        default='A4',
+    )
+    bpy.types.Scene.cableroute_show_settings = bpy.props.BoolProperty(
+        name="Einstellungen",
+        description="Einstellungen und Inventar im Panel ein-/ausklappen",
+        default=False,
+    )
+    bpy.types.Scene.cableroute_show_segments = bpy.props.BoolProperty(
+        name="Segmente",
+        description="Segmentliste des aktiven Kabels im Panel ein-/ausklappen",
+        default=False,
+    )
+    bpy.types.Scene.cableroute_plot_title = bpy.props.StringProperty(
+        name="Titel",
+        description="Kopfzeile der Planblätter (leer = Dateiname der .blend)",
+        default="",
+    )
+    bpy.types.Scene.cableroute_show_source_labels = bpy.props.BoolProperty(
+        name="Labels im Viewport",
+        description="Quell-Markierungen mit ID und Typ im 3D-Viewport anzeigen",
+        default=True,
+    )
+    bpy.types.Scene.cableroute_source_type = bpy.props.EnumProperty(
+        name="Quellentyp",
+        items=[
+            ('SCHUKO', "Schuko", "230 V Schuko-Steckdose"),
+            ('CEE16', "CEE 16A", "400 V 16 A Dose"),
+            ('CEE32', "CEE 32A", "400 V 32 A Dose"),
+            ('DREIER', "3-er Dose", "Schuko-Verteiler 3-fach (ca. 1,2 m Kabel)"),
+            ('DISTRO', "Distro", "Stromverteiler"),
+            ('PULT', "Pult", "Licht-/Tonpult"),
+            ('STAGEBOX', "Stagebox", "Stagebox / Audio-Patch"),
+            ('SPLITTER', "DMX-Splitter", "DMX-Splitter"),
+            ('SONSTIGE', "Sonstige", "weitere Quelle"),
+        ],
+        default='SCHUKO',
+    )
+    bpy.types.Scene.cableroute_selected_only = bpy.props.BoolProperty(
+        name="Nur selektierte Objekte",
+        description="Klickziele auf die aktuell selektierten Objekte beschränken "
+        "(Raycast trifft sonst ggf. Geometrie dahinter)",
+        default=False,
+    )
+    bpy.types.Scene.cableroute_ground_fallback = bpy.props.BoolProperty(
+        name="Boden-Fallback (z=0)",
+        description="Punkt auch ohne Geometrie auf die z=0-Ebene setzen (leerer Raum)",
+        default=False,
+    )
+    bpy.types.Scene.cableroute_snap = bpy.props.BoolProperty(
+        name="Auf Vertices snappen",
+        description="Stützpunkte auf den nächsten Vertex des getroffenen Objekts ziehen",
+        default=True,
+    )
+    bpy.types.Scene.cableroute_snap_px = bpy.props.IntProperty(
+        name="Snap-Radius (Pixel)",
+        description="Pixelradius um den Zeiger, in dem der nächste Vertex gesnappt wird",
+        default=15,
+        min=1,
+        soft_max=60,
+    )
+    bpy.types.Scene.cableroute_snap_dist = bpy.props.FloatProperty(
+        name="Flächen-Snap-Radius",
+        description="Maximaler Abstand (m), ab dem ein Vertex als Stützpunkt übernommen wird",
+        default=0.30,
+        min=0.01,
+        soft_max=2.0,
+        precision=2,
+    )
+    bpy.types.Scene.cableroute_slack = bpy.props.FloatProperty(
+        name="Schlaffaktor",
+        description="Aufschlag auf die Rohlänge (Reserven, Schleifen, Erfahrungswert)",
+        default=1.15,
+        min=1.0,
+        soft_max=2.0,
+        precision=2,
+    )
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    global _ACTIVE_DRAW_HANDLE
+    _ACTIVE_DRAW_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
+        draw_active_cable, (), 'WINDOW', 'POST_VIEW'
+    )
+    global _SOURCES_DRAW_HANDLE
+    _SOURCES_DRAW_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
+        draw_sources_overlay, (), 'WINDOW', 'POST_PIXEL'
+    )
+
+
+SCENE_PROPS = (
+    "cableroute_type",
+    "cableroute_lengths_strom",
+    "cableroute_lengths_dmx",
+    "cableroute_lengths_xlr",
+    "cableroute_lengths_aes50",
+    "cableroute_dosen",
+    "cableroute_plot_variant",
+    "cableroute_plot_format",
+    "cableroute_show_settings",
+    "cableroute_show_segments",
+    "cableroute_plot_title",
+    "cableroute_show_source_labels",
+    "cableroute_source_type",
+    "cableroute_selected_only",
+    "cableroute_ground_fallback",
+    "cableroute_snap",
+    "cableroute_snap_px",
+    "cableroute_snap_dist",
+    "cableroute_slack",
+)
+
+
+def unregister():
+    """Raeumt auf, ohne jemals zu werfen: ein Fehler hier wuerde Blender
+    dazu bringen, die Registrierung weiterer Addons abzubrechen."""
+    global _ACTIVE_DRAW_HANDLE
+    if _ACTIVE_DRAW_HANDLE is not None:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(_ACTIVE_DRAW_HANDLE, 'WINDOW')
+        except Exception:
+            pass
+        _ACTIVE_DRAW_HANDLE = None
+    global _SOURCES_DRAW_HANDLE
+    if _SOURCES_DRAW_HANDLE is not None:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(_SOURCES_DRAW_HANDLE, 'WINDOW')
+        except Exception:
+            pass
+        _SOURCES_DRAW_HANDLE = None
+    for cls in reversed(classes):
+        try:
+            bpy.utils.unregister_class(cls)
+        except RuntimeError:
+            pass  # war nicht registriert (halb durchgefuehrter Reload)
+    for name in SCENE_PROPS:
+        if hasattr(bpy.types.Scene, name):
+            try:
+                delattr(bpy.types.Scene, name)
+            except AttributeError:
+                pass
+
+
+if __name__ == "__main__":
+    register()
