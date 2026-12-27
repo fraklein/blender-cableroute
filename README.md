@@ -67,6 +67,18 @@ The UI is German (the add-on is built for German stage practice; "Quelle",
 "Verlegeplan" etc. are the terms our crew uses on stage). Localization via
 Blender's translation system is on the roadmap; pull requests welcome.
 
+
+## Development
+
+The pure logic (cable split, override parsing, stock counting) is covered by
+headless tests that do not require Blender:
+
+    python3 tests/test_logic.py
+
+The same tests run automatically on every push via GitHub Actions.
+The Blender-facing parts (operators, panels, exporters) are verified manually
+in Blender.
+
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE).

@@ -764,7 +764,7 @@ def stock_for_type(scene, ctype):
 
 
 def format_parts(parts):
-    """[10.0, 5.0, 3.0] -> '10 + 5 + 3 m'."""
+    """[10.0, 5.0, 3.0] -> '10 m + 5 m + 3 m'."""
     if not parts:
         return "–"
     return " + ".join(f"{p:g} m" for p in parts)
