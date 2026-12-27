@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CableRoute",
     "author": "Vibe & Frank Klein (THEAtris)",
-    "version": (0, 11, 2),
+    "version": (0, 12, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > CableRoute",
     "description": "Waypoint-basierte Kabelplanung: Kabelverlauf anklicken, Länge berechnen, CSV-Export",
@@ -646,26 +646,55 @@ def lengths_for_type(scene, cable_type):
 
 
 def split_lengths(needed, lengths):
-    """Zerlegt einen Bedarf in Normallängen (greedy: größte passende zuerst,
-    so wenige Teile wie möglich). Rückgabe: Liste, deren Summe >= needed."""
+    """Zerlegt einen Bedarf in Normallängen: möglichst WENIG Teile,
+    bei gleicher Teilezahl minimaler Überhang (dynamische Programmierung
+    auf einem 0,1-m-Raster). Der alte Greedy nahm lokal das größte
+    gerade passende Teil und lieferte für 9 m '5+3+3' – richtig ist
+    '10' (ein Teil, 1 m Reserve). Rückgabe: Liste (absteigend),
+    deren Summe >= needed."""
     if not lengths or needed <= 0:
         return []
-    usable = sorted(lengths, reverse=True)
-    result = []
-    rest = needed
-    while rest > 0.01:
-        take = None
-        for length in usable:
-            if length <= rest:
-                take = length
+    usable = sorted({round(float(l) * 10) for l in lengths if float(l) > 0})
+    if not usable:
+        return []
+    scaled = needed * 10.0
+    n = int(scaled)
+    if scaled - n > 1e-9:
+        n += 1
+    limit = n + usable[-1]
+    INF = 1 << 30
+    dp = [INF] * (limit + 1)
+    choice = [0] * (limit + 1)
+    dp[0] = 0
+    for s in range(1, limit + 1):
+        best = INF
+        best_l = 0
+        for l in usable:
+            if l > s:
                 break
-        if take is None:
-            take = usable[-1]  # Reststrecke: kürzeste vorhandene Länge
-        result.append(take)
-        rest -= take
-        if len(result) > 50:  # Sicherheitsnetz
-            break
-    return result
+            if dp[s - l] + 1 < best:
+                best = dp[s - l] + 1
+                best_l = l
+        dp[s] = best
+        choice[s] = best_l
+    # Beste erreichbare Summe >= Bedarf: erst Teilezahl, dann Überhang
+    best_s = -1
+    for s in range(n, limit + 1):
+        if dp[s] < INF and (best_s == -1 or (dp[s], s) < (dp[best_s], best_s)):
+            best_s = s
+    if best_s == -1:
+        # Sicherheitsnetz (mit positiven Längen unerreichbar): kürzeste
+        # Länge wiederholen, bis der Bedarf gedeckt ist
+        p = usable[0]
+        return [p / 10.0] * ((n + p - 1) // p)
+    parts = []
+    s = best_s
+    while s > 0:
+        l = choice[s]
+        parts.append(l / 10.0)
+        s -= l
+    parts.sort(reverse=True)
+    return parts
 
 
 def parse_split_override(text):
