@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CableRoute",
     "author": "Vibe & Frank Klein (THEAtris)",
-    "version": (0, 11, 1),
+    "version": (0, 11, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > CableRoute",
     "description": "Waypoint-basierte Kabelplanung: Kabelverlauf anklicken, Länge berechnen, CSV-Export",
@@ -1686,6 +1686,32 @@ class CABLEROUTE_OT_set_endpoint(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self)
 
 
+class CABLEROUTE_OT_swap_ends(bpy.types.Operator):
+    """Start und Ziel des Kabels tauschen: dreht die Reihenfolge der
+    Wegpunkte und vertauscht Von/Nach samt manueller Overrides. Für den
+    Fall, dass ein Kabel vom Scheinwerfer zur Quelle gezeichnet wurde."""
+    bl_idname = "cableroute.swap_ends"
+    bl_label = "Start und Ziel tauschen"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return (obj is not None and obj.get("cableroute")
+                and len(cable_points(obj)) >= 2)
+
+    def execute(self, context):
+        obj = context.active_object
+        spline = obj.data.splines[0]
+        coords = [p.co.copy() for p in spline.points]
+        for p, co in zip(spline.points, reversed(coords)):
+            p.co = co
+        for a, b in (("from", "to"), ("from_override", "to_override")):
+            va, vb = obj.get(a, ""), obj.get(b, "")
+            obj[a], obj[b] = vb, va
+        return {'FINISHED'}
+
+
 class CABLEROUTE_OT_set_split(bpy.types.Operator):
     """Aufteilung in Normallängen manuell überschreiben, wenn die
     berechnete Länge knapp über einer Normallänge liegt und es praktisch
@@ -1858,6 +1884,7 @@ class CABLEROUTE_PT_panel(bpy.types.Panel):
             )
             box.label(text=f"Bezeichnung: {obj.get('label', '') or '(keine)'}")
             box.operator("cableroute.set_label", icon='TEXT')
+            box.operator("cableroute.swap_ends", icon='ARROW_LEFTRIGHT')
             row = box.row(align=True)
             opv = row.operator("cableroute.set_endpoint", text="Von überschreiben")
             opv.at_start = True
@@ -1940,6 +1967,7 @@ classes = (
     CABLEROUTE_OT_set_label,
     CABLEROUTE_OT_set_endpoint,
     CABLEROUTE_OT_set_split,
+    CABLEROUTE_OT_swap_ends,
     CABLEROUTE_PT_panel,
 )
 
