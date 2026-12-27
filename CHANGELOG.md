@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 (2026-12-27)
+- CSV: dropped the waypoint-count column, added "Herkunft" (venue vs. own).
+- New: per-cable checkbox "Kabel gehört der Venue". Venue cables are listed
+  separately in the packing list, are not packed and do not count towards
+  own demand.
+- New: own stock per cable type ("4x15, 8x10, 6x5", same syntax as the split
+  override) and a "Bestand & Beschaffung" section in the packing list:
+  demand (own cables only) vs. stock per length, with buy/rent deficit and
+  reserve counts. Empty stock lists everything as to be procured.
+
 ## 0.12.0 (2026-12-27)
 - Rework: split into standard lengths is now globally optimal (fewest pieces,
   then smallest excess, via dynamic programming on a 0.1 m grid) instead of

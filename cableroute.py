@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CableRoute",
     "author": "Vibe & Frank Klein (THEAtris)",
-    "version": (0, 12, 0),
+    "version": (0, 13, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > CableRoute",
     "description": "Waypoint-basierte Kabelplanung: Kabelverlauf anklicken, Länge berechnen, CSV-Export",
@@ -739,6 +739,30 @@ def cable_split_parts(obj, needed, lengths):
     return split_lengths(needed, lengths)
 
 
+def stock_for_type(scene, ctype):
+    """Lagerbestand als Stueckzaehler {Laenge: Anzahl}. Syntax wie beim
+    Aufteilungs-Override: '4x15, 8x10, 6x5' (jede Laenge = ein Kabel).
+    Leere oder unparsebare Angabe = nichts im Lager erfasst."""
+    prop = {
+        "STROM": "cableroute_stock_strom",
+        "DMX": "cableroute_stock_dmx",
+        "XLR": "cableroute_stock_xlr",
+        "AES50": "cableroute_stock_aes50",
+    }.get(ctype)
+    if not prop:
+        return {}
+    text = (getattr(scene, prop, "") or "").strip()
+    if not text:
+        return {}
+    parts = parse_split_override(text)
+    if not parts:
+        return {}
+    counts = {}
+    for p in parts:
+        counts[p] = counts.get(p, 0) + 1
+    return counts
+
+
 def format_parts(parts):
     """[10.0, 5.0, 3.0] -> '10 + 5 + 3 m'."""
     if not parts:
@@ -913,7 +937,7 @@ class CABLEROUTE_OT_export(bpy.types.Operator):
         with open(path, "w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh, delimiter=";")
             writer.writerow([
-                "Kabel-ID", "Bezeichnung", "Typ", "Von", "Nach", "Wegpunkte",
+                "Kabel-ID", "Bezeichnung", "Typ", "Von", "Nach", "Herkunft",
                 "Länge roh (m)",
                 f"Länge mit Faktor {slack:.2f} (m)", "Fixture-Leitung (m)",
                 "Aufteilung", "Notiz",
@@ -932,7 +956,7 @@ class CABLEROUTE_OT_export(bpy.types.Operator):
                     obj.get("cable_type", ""),
                     endpoint_display_name(context, obj, True),
                     endpoint_display_name(context, obj, False),
-                    len(cable_points(obj)),
+                    "Venue" if obj.get("venue") else "Eigen",
                     f"{raw:.2f}".replace(".", ","),
                     f"{with_slack:.2f}".replace(".", ","),
                     f"{tail:.2f}".replace(".", ","),
@@ -959,7 +983,7 @@ class CABLEROUTE_OT_select_cable(bpy.types.Operator):
         # Fehlende Custom Properties nachziehen (ältere Kabel), damit
         # das Panel ohne Fehler darauf zugreifen kann
         for key, default in (("tail", 0.0), ("label", ""), ("note", ""),
-                             ("split_override", "")):
+                             ("split_override", ""), ("venue", False)):
             if key not in obj:
                 obj[key] = default
         for o in context.selected_objects:
@@ -1020,13 +1044,16 @@ class CABLEROUTE_OT_packlist(bpy.types.Operator):
                 effective_length(obj, with_slack),
                 lengths_for_type(scene, ctype),
             )
-            for p in parts:
-                per_type = summary.setdefault(ctype, {})
-                per_type[p] = per_type.get(p, 0) + 1
+            is_venue = bool(obj.get("venue"))
+            if not is_venue:
+                for p in parts:
+                    per_type = summary.setdefault(ctype, {})
+                    per_type[p] = per_type.get(p, 0) + 1
             rows.append({
                 "id": obj.get("cable_id", "?"),
                 "label": obj.get("label", ""),
                 "typ": ctype,
+                "venue": is_venue,
                 "von": endpoint_display_name(context, obj, True),
                 "nach": endpoint_display_name(context, obj, False),
                 "raw": raw,
@@ -1069,6 +1096,53 @@ class CABLEROUTE_OT_packlist(bpy.types.Operator):
             lines.append("</table>")
         else:
             lines.append("<p>Keine Normallängen konfiguriert.</p>")
+
+        # Bestand & Beschaffung: Bedarf (nur eigene Kabel) gegen Lagerbestand
+        lines.append("<h2>Bestand &amp; Beschaffung</h2>")
+        any_stock = any(stock_for_type(scene, ct) for ct in summary)
+        if not any_stock:
+            lines.append(
+                "<p><small>Kein Lagerbestand erfasst (Panel → Einstellungen → "
+                "Lagerbestand, z. B. '4x15, 8x10'). Ohne Bestand ist alles "
+                "unten als zu beschaffen aufgeführt.</small></p>"
+            )
+        lines.append(
+            "<table><tr><th>Typ</th><th>Länge</th><th>Bedarf</th>"
+            "<th>Lager</th><th>Beschaffung / Reserve</th></tr>"
+        )
+        for ctype in sorted(summary):
+            stock = stock_for_type(scene, ctype)
+            lengths = sorted(set(list(summary[ctype]) + list(stock)), reverse=True)
+            for length in lengths:
+                need = summary[ctype].get(length, 0)
+                have = stock.get(length, 0)
+                if need > have:
+                    diff = f"<strong>kaufen/mieten: {need - have}x</strong>"
+                elif have > need:
+                    diff = f"{have - need}x Reserve"
+                else:
+                    diff = "OK"
+                lines.append(
+                    f"<tr><td>{esc(CABLE_TYPE_LABELS.get(ctype, ctype))}</td>"
+                    f"<td class='num'>{length:g} m</td>"
+                    f"<td class='num'>{need}x</td>"
+                    f"<td class='num'>{have}x</td>"
+                    f"<td>{diff}</td></tr>"
+                )
+        lines.append("</table>")
+
+        # Venue-Kabel: liegen vor Ort, nicht einpacken, kein Eigenbedarf
+        venue_rows = [r for r in rows if r.get("venue")]
+        if venue_rows:
+            lines.append("<h2>Vor Ort (Venue-Kabel, nicht einpacken)</h2>")
+            lines.append("<table><tr><th>ID</th><th>Von → Nach</th><th>Aufteilung</th></tr>")
+            for r in venue_rows:
+                lines.append(
+                    f"<tr><td>{esc(r['id'])}</td>"
+                    f"<td>{esc(r['von'])} → {esc(r['nach'])}</td>"
+                    f"<td>{esc(format_parts(r['teile']))}</td></tr>"
+                )
+            lines.append("</table>")
 
         dosen = scene.cableroute_dosen
         if dosen > 0:
@@ -1839,6 +1913,11 @@ class CABLEROUTE_PT_panel(bpy.types.Panel):
             inv.prop(scene, "cableroute_lengths_xlr")
             inv.prop(scene, "cableroute_lengths_aes50")
             inv.prop(scene, "cableroute_dosen")
+            inv.label(text="Lagerbestand (Stück, z. B. '4x15, 8x10, 6x5'):")
+            inv.prop(scene, "cableroute_stock_strom")
+            inv.prop(scene, "cableroute_stock_dmx")
+            inv.prop(scene, "cableroute_stock_xlr")
+            inv.prop(scene, "cableroute_stock_aes50")
 
         # Quellen (Steckdosen, Distro, Pult, Splitter, ...)
         qbox = layout.box()
@@ -1923,6 +2002,7 @@ class CABLEROUTE_PT_panel(bpy.types.Panel):
             box.label(text=f"Rohe Länge: {raw:.2f} m")
             box.label(text=f"Mit Faktor: {with_slack:.2f} m")
             box.prop(obj, '["tail"]', text="Fixture-Leitung (m)")
+            box.prop(obj, '["venue"]', text="Kabel gehört der Venue")
             parts = cable_split_parts(
                 obj, effective_length(obj, with_slack),
                 lengths_for_type(scene, obj.get("cable_type", "")),
@@ -2041,6 +2121,26 @@ def register():
         description="Verfügbare Normallängen, durch Komma getrennt (noch zu erfassen)",
         default="",
     )
+    bpy.types.Scene.cableroute_stock_strom = bpy.props.StringProperty(
+        name="Lager Strom (Stück)",
+        description="Eigene Stromkabel im Lager, z. B. '4x15, 8x10, 6x5' (leer = nichts erfasst)",
+        default="",
+    )
+    bpy.types.Scene.cableroute_stock_dmx = bpy.props.StringProperty(
+        name="Lager DMX (Stück)",
+        description="Eigene DMX-Kabel im Lager, z. B. '6x10, 4x5' (leer = nichts erfasst)",
+        default="",
+    )
+    bpy.types.Scene.cableroute_stock_xlr = bpy.props.StringProperty(
+        name="Lager XLR (Stück)",
+        description="Eigene XLR-Kabel im Lager, z. B. '8x10, 6x6' (leer = nichts erfasst)",
+        default="",
+    )
+    bpy.types.Scene.cableroute_stock_aes50 = bpy.props.StringProperty(
+        name="Lager AES50/Ethernet (Stück)",
+        description="Eigene Ethernet/AES50-Kabel im Lager, z. B. '4x20' (leer = nichts erfasst)",
+        default="",
+    )
     bpy.types.Scene.cableroute_dosen = bpy.props.IntProperty(
         name="3-er Dosen",
         description="Anzahl Schuko-Verteiler (3-fach, ca. 1,2 m Kabel hinten dran) für die Packliste",
@@ -2157,6 +2257,10 @@ SCENE_PROPS = (
     "cableroute_lengths_xlr",
     "cableroute_lengths_aes50",
     "cableroute_dosen",
+    "cableroute_stock_strom",
+    "cableroute_stock_dmx",
+    "cableroute_stock_xlr",
+    "cableroute_stock_aes50",
     "cableroute_plot_variant",
     "cableroute_plot_format",
     "cableroute_show_settings",
